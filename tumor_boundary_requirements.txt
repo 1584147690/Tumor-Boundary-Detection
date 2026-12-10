@@ -1,5 +1,7 @@
+h5py
 matplotlib
 numpy
 pandas
 Pillow
+pyarrow
 scipy
