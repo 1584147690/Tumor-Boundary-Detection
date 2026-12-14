@@ -91,3 +91,42 @@ python call_progenitor_hotspots.py \
 3. **逐 focus 调用热点。** 用搜索区域内所有有限的局部均值计算该 focus 的 Q95（线性插值），保留局部均值 ≥Q95 的候选 bins（含与 Q95 并列的 bins）。对候选 bins 使用 8 邻域连通分析，只保留 ≥100 bins（≥6,400 µm²）的连通区域。热点不填孔、不额外平滑。切片内按大小降序编号 H1、H2 等；面积相同时依次按 focus ID、中心行、中心列排序。
 
 输出包含逐 bin 权重、focus、边界距离、候选和最终热点标签（`progenitor_hotspot_bin_calls.csv.gz`），各 focus 的阈值和筛选计数（`progenitor_hotspot_foci.csv`），热点面积和中心位置（`progenitor_hotspot_metadata.csv`），以及参数（`progenitor_hotspot_parameters.json`）。没有保留热点时仍导出表头和逐 bin 结果；没有可评分 bins 的 focus 不生成热点，阈值留空。可选 H&E 叠图同时输出 PNG 和 PDF。
+
+## 固定热点的 stellate 信号富集
+
+沿用已确定的 progenitor 热点和边界。`stellate_marker_panel.csv` 记录项目中优化后的两组 marker：**HSC identity = RBP1、RELN**；**HSC activation = LOX、CCL2**。以每个 8 µm bin 的原始 counts 分别计算两项 UCell（`maxRank = min(1500, 基因数)`），在样本内跳过缺失基因并输出覆盖表；一组全部缺失时该组不可评估。两项信号分别检验，不合并为一个分数。
+
+### 输入和运行
+
+每个切片提供一个 `SpatialExperiment` RDS。要求 `counts` assay 为基因 × bin 的原始计数，行名为基因符号，列名为 bin 条码。按条码把组织坐标、focus 和固定 hotspot 对齐到 `colData()`。下表列出必须字段以及与上游 `progenitor_hotspot_bin_calls.csv.gz` 的对应关系。
+
+| `colData()` 字段 | 含义或来源 |
+| --- | --- |
+| `sample_id` | 每个输入一个唯一的切片 ID；可附 `patient_id`，仅用于报告 |
+| `array_row`、`array_col` | 8 µm 整数格坐标；每个位置一行 |
+| `nearest_tumor_focus` | 上游 `tumor_focus`，或原对象等价列 |
+| `signed_tumor_distance_um` | 上游 `signed_distance_um`；肿瘤内为负，仅第一种背景需要 |
+| `progenitor_hotspot_id`、`is_progenitor_hotspot` | 上游 `retained_hotspot_id`；固定热点 bins 为 H1、H2 等且布尔标记为真，其他 bins 的 ID 为空或 NA 且标记为假 |
+| `progenitor_hotspot_tumor_focus` | 对固定热点 bins 填入所属的上游 `tumor_focus`，其他 bins 可留空 |
+
+使用本页已有的 R 4.5 / Bioconductor 3.22 环境，并安装：
+
+```r
+BiocManager::install(c("SpatialExperiment", "SummarizedExperiment", "data.table", "UCell", "R.utils"),
+                     ask = FALSE, update = FALSE)
+```
+
+```bash
+Rscript run_stellate_pseudohotspots.R /path/to/output/background1 /path/to/slice1.rds /path/to/slice2.rds
+Rscript run_stellate_periphery.R /path/to/output/background2 /path/to/slice1.rds /path/to/slice2.rds
+Rscript test_stellate_workflow.R
+```
+
+可传入一个或多个切片；需要跨切片统一校正时，在同一次运行中传入全部切片。两种背景都不跨切片取 bins。设置 `STELLATE_NCORES` 可调整 UCell 的并行核数，默认 1。
+
+### 两种背景与结果
+
+1. **同 focus 严格匹配的 pseudo-hotspots。** 在真实热点所属 focus 内、距肿瘤边界的有符号距离 <50 µm 的非热点组织区域，随机抽种子并用 8 邻域扩展到与真实热点完全相同的 bin 数，不要求复制真实 footprint。真实和随机区域的距离中位数同在负侧或同在非负侧，中位数差 ≤8 µm，0%、10%…100% 距离分位数 RMSE ≤8 µm、最大差 ≤16 µm。不放宽标准，每个热点最多检查 10,000 个种子并接受 5,000 个不同区域。Δ 为真实热点均值减 null 中位数；单侧经验 P 为 `(1 + null ≥ observed 的次数) / (1 + 有效 null 区域数)`，无有效区域则为 NA，两个 signature 分别作 BH 校正。输出 `hotspot_mixed_niche_results_v2.csv` 以及匹配 QC、null 分布和缺失基因表。不同的 pseudo-hotspots 可能部分重叠，不能视为独立生物学重复。
+2. **热点自身外围。** 取同一 focus 的实际组织 bins，并排除全部已定义的 hotspot bins。沿用归档距离近似 `max(0, 最近热点 bin 中心距 − 8 µm)`；Near 为 `[0, 50) µm`，Far 为 `[50, 100] µm`。比较 Hotspot vs Near、Hotspot vs Far、Near vs Far。Δ 为前组均值减后组均值；P 来自双侧 Wilcoxon 秩和检验，BH 校正在各 signature × comparison 内跨热点进行。输出 `hotspot_self_periphery_wide_results.csv`、三层描述统计、长格式检验结果、逐 bin 区域和缺失基因表。
+
+原始 P 阳性要求两项 Δ 均 >0 且两项 P 均 <0.05，并另外输出 FDR 阳性标记。优化后的 panel 属于探索性结果；bin 级 Wilcoxon 没有校正空间自相关。两类信号在同一区域富集不能证明来自同一细胞。这套脚本不重新定义热点、不重跑 marker 搜索，也不应用早期版本的 pericyte/VSMC 排除。
